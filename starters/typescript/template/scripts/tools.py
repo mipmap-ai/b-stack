@@ -18,13 +18,14 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from limits import download  # noqa: E402
 from paths import cache_root, link_build_dirs, project_cache  # noqa: E402
 from reap import abort_active, defer_signals, handle_termination, reset_abort, run_group  # noqa: E402, F401
 
 ROOT = Path(__file__).resolve().parents[1]
+INSTALL_LIMIT = 20 * 60  # seconds for one install command, on a slow connection with nothing downloaded yet
 
 
 def tools_dir() -> Path:
@@ -50,8 +51,7 @@ def tool_path(name: str) -> Path:
         staging = Path(tempfile.mkdtemp(dir=home.parent, prefix=f'.{name}-'))
         try:
             archive = staging / spec['url'].rsplit('/', 1)[-1]
-            with urllib.request.urlopen(spec['url']) as response, archive.open('wb') as out:
-                shutil.copyfileobj(response, out)
+            download(spec['url'], archive)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             if digest != spec['sha256']:
                 sys.exit(f'{name}: checksum mismatch (expected {spec["sha256"]}, got {digest}). Refusing to use it.')
@@ -119,8 +119,7 @@ def electron_dist(target: str) -> Path:
         try:
             zipped = staging / archive
             url = f'https://github.com/electron/electron/releases/download/v{version}/{archive}'
-            with urllib.request.urlopen(url) as response, zipped.open('wb') as out:
-                shutil.copyfileobj(response, out)
+            download(url, zipped)
             digest = hashlib.sha256(zipped.read_bytes()).hexdigest()
             if digest != expected:
                 sys.exit(f'{archive}: checksum mismatch (expected {expected}, got {digest}). Refusing to use it.')
@@ -142,7 +141,7 @@ def install(env: dict) -> None:
     # In CI the lockfile must already match every package.json: pnpm doesn't freeze it by itself with these flags.
     frozen = ['--frozen-lockfile'] if os.environ.get('CI', '').lower() not in ('', '0', 'false') else []
     proc = run_group(['pnpm', 'install', '--prefer-offline', '--reporter=append-only', *frozen], ROOT, env,
-                     check_survivors=False)
+                     check_survivors=False, limit=INSTALL_LIMIT)
     if proc.returncode != 0:
         sys.exit(f'pnpm install failed:\n{(proc.stdout + proc.stderr).strip()[-3000:]}')
     # Electron's install.js downloads the binary into the tools folder and checks it against the checksums.json in the
@@ -150,7 +149,7 @@ def install(env: dict) -> None:
     for package in sorted(ROOT.glob('apps/*/node_modules/electron')):
         if (package / 'path.txt').is_file() and (package / 'dist').is_dir():
             continue
-        proc = run_group(['node', 'install.js'], package, env, check_survivors=False)
+        proc = run_group(['node', 'install.js'], package, env, check_survivors=False, limit=INSTALL_LIMIT)
         if proc.returncode != 0:
             sys.exit(f'Electron install failed:\n{(proc.stdout + proc.stderr).strip()[-3000:]}')
 

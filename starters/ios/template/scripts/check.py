@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -210,11 +211,19 @@ def check(selected: list[str]) -> list[str]:
             jobs.append(pool.submit(xcode_lane, start))
         try:
             for job in jobs:
-                job.result()  # re-raises a crash in a gate's thread instead of reporting it as a pass
+                try:
+                    job.result()
+                except (Exception, SystemExit):  # the gates it leaves without a result fail below
+                    with PRINT:
+                        print(traceback.format_exc())
         except KeyboardInterrupt:
             STOP.set()  # the running commands got Ctrl-C too; don't start the next gate in the Xcode lane
             raise
 
+    for name in selected:
+        if name not in results:
+            results[name] = False
+            print(f'FAIL {name}  (it crashed or never ran, so it has no result)', flush=True)
     if len(selected) > 1:
         print('Summary: ' + ', '.join(f'{name} {"PASS" if results[name] else "FAIL"}' for name in GATES if name in selected),
               flush=True)

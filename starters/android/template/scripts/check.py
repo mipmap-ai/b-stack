@@ -19,7 +19,9 @@ Gates:
   release   every journey passes against app-verify's release build (R8, as the shipped app is built), and the
             shipped app's release build starts (verify.py release)
 
-Each gate's output is printed when it fails, followed by its result and time; a summary in gate order comes last.
+The gates run one after another: all but arch use Gradle and its one build folder. Each gate's output is printed whole
+when it fails, followed by its result and time; a summary in gate order comes last. A gate that crashes or gives no
+result fails.
 Every run is recorded against the git tree of the files it saw (scripts/handback.py, observe mode: it never blocks).
 
 Usage: python3 scripts/check.py [--only GATE ...]
@@ -35,15 +37,20 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from arch import findings as arch_findings, modules  # noqa: E402
 from handback import record_check, snapshot  # noqa: E402
+from lanes import run_gates  # noqa: E402
+from limits import interrupt_on_terminate, run, stop  # noqa: E402
 from tools import android_env, gradle_command  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GATES = ['compiler', 'detekt', 'lint', 'konsist', 'arch', 'deps', 'settings', 'tests', 'verify', 'release']
+# What runs when (scripts/lanes.py): one lane, in gate order. arch is the only gate without Gradle; it takes under a
+# second and walks every folder, so it isn't run while Gradle writes in .build/.
+STAGES = [[GATES]]
 RESULTS = ROOT / '.build/gradle'
 
 
 def gradle(env: dict, *tasks: str) -> tuple[bool, str]:
-    proc = subprocess.run(gradle_command('--continue', *tasks), cwd=ROOT, env=env, capture_output=True, text=True)
+    proc = run(gradle_command('--continue', *tasks), cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     output = proc.stdout + proc.stderr
     # Gradle's own advice after a failure says nothing about the code.
     noise = re.compile(r'^(\* Try:|> Run with --|> Get more help|BUILD FAILED|\d+ actionable tasks|Configuration cache|'
@@ -162,44 +169,37 @@ def gate(name: str, env: dict) -> tuple[bool, str]:
         found = arch_findings()
         return not found, '\n'.join(found)
     if name in ('deps', 'settings'):
-        proc = subprocess.run([sys.executable, str(ROOT / f'scripts/{name}.py')], cwd=ROOT, env=env, capture_output=True,
-                              text=True)
-        return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
-    proc = subprocess.run([sys.executable, str(ROOT / 'scripts/verify.py'), 'release' if name == 'release' else 'run'],
-                          cwd=ROOT, env=env,
-                          capture_output=True, text=True)
+        cmd = [f'scripts/{name}.py']
+    else:
+        cmd = ['scripts/verify.py', 'release' if name == 'release' else 'run']
+    proc = run([sys.executable, *cmd], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
 
 
 def check(selected: list[str]) -> list[str]:
     env = android_env()
     before = snapshot(ROOT)  # observe mode: a run counts only for files that didn't change while it ran
-    results: dict[str, bool] = {}
     shared = [n for n in selected if n in GRADLE_GATES and n not in ALONE]
     joint: dict[str, tuple[bool, str]] | None = None if len(shared) > 1 else {}
-    for name in selected:
-        started = time.monotonic()
+
+    def one(name: str) -> tuple[bool, str]:
+        nonlocal joint
         if joint is None and name in shared:
+            joint = {}  # if the shared run crashes, the next gates still run on their own
+            started = time.monotonic()
             joint = together(shared, env)
-            if joint:
-                print(f'One Gradle run for {", ".join(shared)}: passed  ({time.monotonic() - started:.0f}s)', flush=True)
-            else:
-                print(f'One Gradle run for {", ".join(shared)}: failed; running each gate on its own to report it  '
-                      f'({time.monotonic() - started:.0f}s)', flush=True)
-                started = time.monotonic()
-        ok, output = joint[name] if joint and name in joint else gate(name, env)
-        results[name] = ok
-        if not ok and output:
-            print(output)
-        print(f'{"PASS" if ok else "FAIL"} {name}  ({time.monotonic() - started:.0f}s)', flush=True)
-    if len(selected) > 1:
-        print('Summary: ' + ', '.join(f'{n} {"PASS" if results[n] else "FAIL"}' for n in selected), flush=True)
-    failed = [n for n in selected if not results[n]]
+            print(f'One Gradle run for {", ".join(shared)}: '
+                  f'{"passed" if joint else "failed; running each gate on its own to report it"}  '
+                  f'({time.monotonic() - started:.0f}s)', flush=True)
+        return joint[name] if joint and name in joint else gate(name, env)
+
+    failed = run_gates(selected, STAGES, one, stop)
     record_check(ROOT, selected, failed, before)  # observe mode: lets scripts/handback.py tell whether hand-backs were checked
     return failed
 
 
 if __name__ == '__main__':
+    interrupt_on_terminate()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--only', action='append', choices=GATES)
     chosen = parser.parse_args().only or GATES

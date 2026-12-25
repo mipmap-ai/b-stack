@@ -13,11 +13,10 @@ Usage: python3 scripts/deps.py
 """
 from pathlib import Path
 import json
-import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tools import install, node_env  # noqa: E402
+from tools import install, node_env, run_group  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = 'https://registry.npmjs.org/'
@@ -29,8 +28,8 @@ TOOLS_ALSO = {'MPL-2.0', 'WTFPL'}
 def installed(env: dict, prod: bool) -> list[dict]:
     """Every installed copy of a third-party package (name, version, path, resolved, license), from `pnpm list`.
     Workspace packages are the app's own and are left out; optional packages for other platforms aren't installed."""
-    proc = subprocess.run(['pnpm', 'list', '--recursive', '--json', '--long', '--depth', 'Infinity',
-                           *(['--prod'] if prod else [])], cwd=ROOT, env=env, capture_output=True, text=True)
+    proc = run_group(['pnpm', 'list', '--recursive', '--json', '--long', '--depth', 'Infinity',
+                      *(['--prod'] if prod else [])], ROOT, env)
     if proc.returncode != 0:
         sys.exit(f'pnpm list failed:\n{(proc.stdout + proc.stderr).strip()[-2000:]}')
     found: dict[str, dict] = {}

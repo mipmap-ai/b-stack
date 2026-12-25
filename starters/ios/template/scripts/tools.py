@@ -13,9 +13,9 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from limits import download  # noqa: E402
 from paths import cache_root  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,8 +44,7 @@ def tool_path(name: str) -> Path:
         staging = Path(tempfile.mkdtemp(dir=home.parent, prefix=f'.{name}-'))
         try:
             archive = staging / 'download.zip'
-            with urllib.request.urlopen(spec['url']) as response, archive.open('wb') as out:
-                shutil.copyfileobj(response, out)
+            download(spec['url'], archive)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             if digest != spec['sha256']:
                 sys.exit(f'{name}: checksum mismatch (expected {spec["sha256"]}, got {digest}). Refusing to use it.')
