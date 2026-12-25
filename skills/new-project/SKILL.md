@@ -90,6 +90,8 @@ Prove it: `python3 scripts/check.py` must PASS every gate in the new repo (the f
 
 On Android and TypeScript, paths every feature edits (the feature map, journeys, fixtures, the composition roots) aren't code-owned, so features don't wait for the owner. Instead, the verify gate fails when a journey or feature the base branch has is gone, unless `arch/retired.toml` (code-owned) lists it.
 
+Later, `python3 scripts/sync_gates.py <platform> <new-repo>` in b-stack shows which of the project's gate-runner scripts are behind the starter's; `--write` updates them if the project never edited them.
+
 ## 5. Report
 
 - what was created
