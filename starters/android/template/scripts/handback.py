@@ -1,4 +1,5 @@
-"""Observe mode: record whether the gates ran on the code an agent hands back or commits. Never blocks.
+"""Observe mode: record whether the gates ran on the code an agent hands back or commits. Never blocks, except
+`require`, CI's last step.
 
 The verdict follows the code, not the moment: check.py records every run against the git tree of the project's files
 (tracked and untracked, not ignored: the tree a commit of everything would have). Any commit, on any branch, from a
@@ -21,6 +22,7 @@ Usage:
   python3 scripts/handback.py stamp <file>     the commit-msg hook
   python3 scripts/handback.py audit [<rev>…]   whether each commit's tree was checked (default HEAD; ranges like main~5..main)
   python3 scripts/handback.py summary          hand-back counts so far
+  python3 scripts/handback.py require          fail unless one run passed every gate on exactly these files
 """
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,7 +84,8 @@ def record_check(root: Path, gates: list[str], failed: list[str], before: str | 
     tree = snapshot(root)
     if tree is None or tree != before:
         if tree is not None:
-            print('handback.py: files changed while check.py ran; this run counts for no commit', file=sys.stderr)
+            print('handback.py: files changed while check.py ran; this run counts for no commit. Run it again without editing '
+                  'files meanwhile', file=sys.stderr)
         return
     try:
         head = subprocess.run(['git', 'rev-parse', '--verify', '-q', 'HEAD'], cwd=root, capture_output=True, text=True)
@@ -103,6 +106,22 @@ def verdict(root: Path, tree: str | None) -> tuple[str, dict]:
         if passed(run):
             return 'checked', run
     return ('partial', runs[-1]) if runs else ('unchecked', {})
+
+
+def require(root: Path) -> None:
+    """Exit with the reason unless this checkout's files are checked."""
+    status, run = verdict(root, files_tree(root))
+    if status == 'unchecked':
+        sys.exit('handback.py require: no check.py run finished on exactly these files. Run python3 scripts/check.py. '
+                 'If it did run, it or a later step changed or created files: find them with git status, then commit them, '
+                 'ignore them or stop writing them.')
+    if status == 'partial':
+        skipped = [g for g in GATES if g not in run['gates']]
+        sys.exit('handback.py require: no single run passed every gate on these files. The last one '
+                 + ' and '.join([*(['skipped ' + ', '.join(skipped)] if skipped else []),
+                                 *(['failed ' + ', '.join(run['failed'])] if run['failed'] else [])])
+                 + '. Fix any failure, then run python3 scripts/check.py without --only.')
+    print('handback.py require: every gate passed on these files in one run')
 
 
 def worktrees(root: Path) -> list[str]:
@@ -236,6 +255,9 @@ if __name__ == '__main__':
             print('\n'.join(audit(ROOT, sys.argv[2:])))
         except subprocess.CalledProcessError as error:
             sys.exit(f'handback.py audit: {error.stderr.strip() or error}')
+        sys.exit(0)
+    if command == 'require':
+        require(ROOT)
         sys.exit(0)
     try:
         if command in ('start', 'stop'):

@@ -657,9 +657,9 @@ def _drain(pipe, sink: list[str]) -> threading.Thread:
 
 
 def run_group(cmd: list[str], cwd: Path, env: dict, *, stream: bool = False,
-              check_survivors: bool = True) -> subprocess.CompletedProcess[str]:
+              check_survivors: bool = True, limit: float | None = None) -> subprocess.CompletedProcess[str]:
     """Run `cmd` inside a supervised process tree, reap every descendant on exit or signal, and fail if a passing
-    command leaves non-zombie background or detached processes alive."""
+    command leaves non-zombie background or detached processes alive. After `limit` seconds the tree is killed."""
     token = uuid.uuid4().hex
     existing = env.get(ENV_KEY, '')
     child_env = {**env, ENV_KEY: f'{existing},{token}' if existing else token}
@@ -673,6 +673,8 @@ def run_group(cmd: list[str], cwd: Path, env: dict, *, stream: bool = False,
     gate_r, gate_w = (-1, -1)
     leak_note = ''
     returncode = 1
+    timer: threading.Timer | None = None
+    timed_out = threading.Event()
 
     with _scoped_signal_handlers():
         mounts, mount_error = _watched_mounts(cwd, child_env) if posix else ({}, None)
@@ -724,6 +726,13 @@ def run_group(cmd: list[str], cwd: Path, env: dict, *, stream: bool = False,
                         proc.stdin.flush()
                         proc.stdin.close()
 
+            if limit is not None:
+                def expire() -> None:
+                    timed_out.set()
+                    sup.terminate()
+                timer = threading.Timer(limit, expire)
+                timer.daemon = True
+                timer.start()
             sup.wait_leader()
             survivors = sup.live_survivors() if (check_survivors and sup.volume_error is None) else []
             sup.terminate()
@@ -741,8 +750,13 @@ def run_group(cmd: list[str], cwd: Path, env: dict, *, stream: bool = False,
                     f'children) and close launched apps in journeys; if a tool spawns a background daemon '
                     f'you can\'t scope, stop and report.\n'
                 )
+            if timed_out.is_set() and returncode != 0:
+                leak_note += (f'\n{" ".join(cmd[:3])} didn\'t finish in {limit / 60:g} minutes, so it was stopped. Check '
+                              'the network, then run again.\n')
         finally:
             with defer_signals(reraise=False):
+                if timer is not None:
+                    timer.cancel()
                 if gate_r != -1:
                     try:
                         os.close(gate_r)

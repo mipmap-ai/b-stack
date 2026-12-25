@@ -20,12 +20,13 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from limits import download, run  # noqa: E402
 from paths import cache_root, link_build_dirs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+INSTALL_LIMIT = 20 * 60  # seconds to install the toolchain, on a slow connection
 HOSTS = {('Darwin', 'arm64'): 'mac-arm64', ('Linux', 'x86_64'): 'linux-x64'}
 # Inherited settings that change what cargo, rustc, rustdoc or clippy check, or what runs the tests. rust_env() drops
 # them: the gates run with the project's settings only (scripts/settings.py records those).
@@ -85,8 +86,7 @@ def tool_path(name: str) -> Path:
         staging = Path(tempfile.mkdtemp(dir=home.parent, prefix=f'.{name}-'))
         try:
             archive = staging / spec['url'].rsplit('/', 1)[-1]
-            with urllib.request.urlopen(spec['url']) as response, archive.open('wb') as out:
-                shutil.copyfileobj(response, out)
+            download(spec['url'], archive)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             if digest != spec['sha256']:
                 sys.exit(f'{name}: checksum mismatch (expected {spec["sha256"]}, got {digest}). Refusing to use it.')
@@ -122,8 +122,11 @@ def rust_env() -> dict:
         bin_dir = Path(env['RUSTUP_HOME']) / 'toolchains'
         installed = [p for p in bin_dir.glob(f'{channel}-*') if (p / 'bin/cargo-clippy').is_file()] if bin_dir.is_dir() else []
         if not installed:
-            subprocess.run([rustup(), 'toolchain', 'install', channel, '--profile', 'minimal', '--component', 'clippy',
-                            '--no-self-update'], env=env, check=True, stdout=sys.stderr)
+            proc = run([rustup(), 'toolchain', 'install', channel, '--profile', 'minimal', '--component', 'clippy',
+                        '--no-self-update'], env=env, stdout=sys.stderr, limit=INSTALL_LIMIT,
+                       hint='Check the network, then run again.')
+            if proc.returncode != 0:
+                sys.exit(f'rustup toolchain install {channel} failed (its output is above).')
             installed = [p for p in bin_dir.glob(f'{channel}-*') if (p / 'bin/cargo-clippy').is_file()]
     toolchain = installed[0]
     env['PATH'] = f'{toolchain / "bin"}{os.pathsep}{env.get("PATH", "")}'

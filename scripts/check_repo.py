@@ -1,8 +1,9 @@
 """Check repo structure: rule and case format, catalog coverage, skill frontmatter, relative links.
 
-Also, per rule and platform: a fail case that runs without the starter's example (so a real app's run proves the
-rule), unless rules/example-only.toml lists it; and a gate key, or the rule's id in the starter's agent guidance
-(AGENTS.template.md or the verify skill), so no rule is a convention nobody checks or tells the agent about."""
+Also that the scripts the starters share are the same in each. And, per rule and platform: a fail case that runs
+without the starter's example (so a real app's run proves the rule), unless rules/example-only.toml lists it; and a gate
+key, or the rule's id in the starter's agent guidance (AGENTS.template.md or the verify skill), so no rule is a
+convention nobody checks or tells the agent about."""
 from pathlib import Path
 import os
 import re
@@ -188,6 +189,15 @@ for doc in ROOT.rglob('*.md'):
             continue  # media outside Git; checked by verify_artifacts.py
         if not path.exists():
             errors.append(f'{rel(doc)}: broken link "{target}"')
+
+# The starters' copies of a shared script are the same file (handback.py: but for its list of gates), so a fix to one is
+# a fix to all.
+for name in ('paths.py', 'limits.py', 'lanes.py', 'handback.py'):
+    copies = {path: re.sub(r'(?m)^GATES = .*$', '', path.read_text())
+              for path in sorted((ROOT / 'starters').glob(f'*/template/scripts/{name}'))}
+    first = next(iter(copies))
+    errors += [f'{rel(path)}: differs from {rel(first)}; the starters share this script, so make the same edit in every one'
+               for path in copies if copies[path] != copies[first]]
 
 if errors:
     print('\n'.join(errors))

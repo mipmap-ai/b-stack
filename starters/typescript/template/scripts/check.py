@@ -12,10 +12,13 @@ Gates:
   tests     every unit and property test (vp test, the `unit` project); a skipped or todo test fails
   verify    the feature map is complete, and every journey passes against the built app (scripts/verify.py)
 
-Before the gates, the locked packages are installed (pnpm install --frozen-lockfile) if anything changed. Each gate's
-output is printed when it fails, followed by its result and time; a summary in gate order comes last.
+Before the gates, pnpm install runs if anything changed. It updates pnpm-lock.yaml when a package.json changed (commit
+it); in CI it fails instead. Then arch runs, then compiler, lint, deps, settings and tests at the same time (three at
+once), then verify alone. Each gate's output is printed whole when it fails, followed by its result and time; a summary
+in gate order comes last. A gate that crashes or gives no result fails.
 
-Every run is recorded against the git tree of the files it saw (scripts/handback.py, observe mode: it never blocks).
+Every run is recorded against the git tree of the files it saw (scripts/handback.py). Recording never
+blocks, but CI fails unless one run passed every gate on exactly its files.
 
 Usage: python3 scripts/check.py [--only GATE ...]
 """
@@ -27,16 +30,21 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from arch import findings as arch_findings  # noqa: E402
+from deps import findings as deps_findings  # noqa: E402
 from handback import record_check, snapshot  # noqa: E402
+from lanes import run_gates  # noqa: E402
 from settings import findings as settings_findings  # noqa: E402
-from tools import abort_active, defer_signals, handle_termination, install, node_env, reset_abort, run_group  # noqa: E402
+from tools import abort_active, handle_termination, install, node_env, run_group  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GATES = ['compiler', 'lint', 'deps', 'arch', 'settings', 'tests', 'verify']
+# What runs when (scripts/lanes.py). arch walks every folder, so it finishes before the tools start writing in .build/.
+# The middle gates only read the project and its installed packages. verify installs, builds the app and opens its
+# window, so it runs alone.
+STAGES = [[['arch']], [['compiler'], ['lint'], ['deps'], ['settings'], ['tests']], [['verify']]]
 
 
 def run(cmd: list[str], env: dict) -> tuple[bool, str]:
@@ -63,23 +71,8 @@ def compiler(env: dict) -> tuple[bool, str]:
         ok, output = run(['effect-tsgo', 'tsc', '-p', str(config.relative_to(ROOT))], env)
         # Effect's suggestions are advice, not failures (the exit code says which).
         return ok, '\n'.join(l for l in output.splitlines() if ': suggestion TS' not in l)
-    configs = tsconfigs()
-    reset_abort()
-    pool = ThreadPoolExecutor(max_workers=min(2, max(1, len(configs))))
-    futures = []
-    try:
-        for config in configs:
-            futures.append(pool.submit(one, config))
-        results = [future.result() for future in futures]
-    except BaseException:
-        with defer_signals(reraise=False, clear_pending=True):
-            abort_active()
-            for future in futures:
-                future.cancel()
-            pool.shutdown(wait=True, cancel_futures=True)
-        raise
-    else:
-        pool.shutdown(wait=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(one, tsconfigs()))
     return all(ok for ok, _ in results), '\n'.join(output for _, output in results if output)
 
 
@@ -114,7 +107,8 @@ def gate(name: str, env: dict) -> tuple[bool, str]:
         # One output format everywhere: oxlint otherwise picks one from the environment (agent, GitHub, terminal).
         return run(['vp', 'lint', '--deny-warnings', '--format', 'agent'], env)
     if name == 'deps':
-        return run([sys.executable, str(ROOT / 'scripts/deps.py')], env)
+        found = deps_findings(env)  # not `deps.py`, which installs: other gates are reading the installed packages
+        return not found, '\n'.join(found)
     if name == 'arch':
         found = arch_findings()
         return not found, '\n'.join(found)
@@ -130,17 +124,7 @@ def check(selected: list[str]) -> list[str]:
     env = node_env()
     install(env)  # may update pnpm-lock.yaml, so it runs before the record's snapshot
     before = snapshot(ROOT)  # observe mode: a run counts only for files that didn't change while it ran
-    results: dict[str, bool] = {}
-    for name in selected:
-        started = time.monotonic()
-        ok, output = gate(name, env)
-        results[name] = ok
-        if not ok and output:
-            print(output)
-        print(f'{"PASS" if ok else "FAIL"} {name}  ({time.monotonic() - started:.0f}s)', flush=True)
-    if len(selected) > 1:
-        print('Summary: ' + ', '.join(f'{n} {"PASS" if results[n] else "FAIL"}' for n in selected), flush=True)
-    failed = [n for n in selected if not results[n]]
+    failed = run_gates(selected, STAGES, lambda name: gate(name, env), abort_active, at_once=3)
     record_check(ROOT, selected, failed, before)  # observe mode: lets scripts/handback.py tell whether hand-backs were checked
     return failed
 

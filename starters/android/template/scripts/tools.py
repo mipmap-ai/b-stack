@@ -21,12 +21,13 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from limits import download, run  # noqa: E402
 from paths import cache_root, link_build_dirs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+INSTALL_LIMIT = 45 * 60  # seconds for one sdkmanager command: an emulator image is over 1 GB
 
 
 def tools_dir() -> Path:
@@ -80,8 +81,7 @@ def tool_path(name: str) -> Path:
         staging = Path(tempfile.mkdtemp(dir=folder.parent, prefix=f'.{name}-'))
         try:
             archive = staging / spec['url'].rsplit('/', 1)[-1]
-            with urllib.request.urlopen(spec['url']) as response, archive.open('wb') as out:
-                shutil.copyfileobj(response, out)
+            download(spec['url'], archive)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             if digest != spec['sha256']:
                 sys.exit(f'{name}: checksum mismatch (expected {spec["sha256"]}, got {digest}). Refusing to use it.')
@@ -135,12 +135,12 @@ def sdk() -> Path:
         if missing:
             sdkmanager = tool_path('cmdline-tools') / 'bin/sdkmanager'
             env = tool_env()
-            licenses = subprocess.run([str(sdkmanager), f'--sdk_root={root}', '--licenses'], input='y\n' * 50,
-                                      env=env, capture_output=True, text=True)
+            quiet = {'env': env, 'stdout': subprocess.PIPE, 'stderr': subprocess.PIPE, 'limit': INSTALL_LIMIT,
+                     'hint': 'Check the network, then run again.'}
+            licenses = run([str(sdkmanager), f'--sdk_root={root}', '--licenses'], input='y\n' * 50, **quiet)
             if licenses.returncode != 0:
                 sys.exit(f'sdkmanager --licenses failed:\n{(licenses.stdout + licenses.stderr)[-2000:]}')
-            proc = subprocess.run([str(sdkmanager), f'--sdk_root={root}', '--install', *missing], env=env,
-                                  capture_output=True, text=True)
+            proc = run([str(sdkmanager), f'--sdk_root={root}', '--install', *missing], **quiet)
             if proc.returncode != 0:
                 sys.exit(f'sdkmanager failed:\n{(proc.stdout + proc.stderr)[-3000:]}')
             moved = {p: installed_revision(p) for p in missing if installed_revision(p) != wanted[p]}
