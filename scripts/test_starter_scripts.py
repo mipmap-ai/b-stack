@@ -925,12 +925,12 @@ class GateGuidanceTests(unittest.TestCase):
 
 
 class AndroidWorkflowTests(unittest.TestCase):
-    """The Android starter's own CI workflow runs what b-stack's CI proves on the starter (its android job)."""
+    """The Android starter's own CI workflow runs what b-stack's CI proves on the starter (its android-gates job)."""
 
     def test_the_starter_workflow_runs_the_commands_b_stack_ci_runs(self) -> None:
         starter = (ANDROID_TEMPLATE / '.github/workflows/check.yml').read_text()
         ours = (ROOT / '.github/workflows/ci.yml').read_text()
-        job = ours[ours.index('\n  android:'):]
+        job = ours[ours.index('\n  android-gates:'):]
         job = job[:re.search(r'\n  [a-z-]+:\n', job[1:]).start() + 1]
         for command in ('sudo udevadm trigger --name-match=kvm', 'echo "BSTACK_CACHE_DIR=$dir" >> "$GITHUB_ENV"',
                         'sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup',

@@ -1,6 +1,7 @@
 # b-stack's own checks. iOS cases need Xcode 27.2 and an iOS 27.2 simulator, which hosted runners don't have; run
 # `python3 scripts/test_rules.py --platform ios` on a Mac that does before merging changes that touch iOS. Android runs
-# on Linux, where the emulator gets KVM.
+# on Linux, where the emulator gets KVM. The slow suites run in shards: the matrix gives how many, --shard gives each its
+# share, and one job per suite (repo, android, typescript) passes only if every job under it did.
 name: ci
 
 on:
@@ -20,8 +21,26 @@ env:
 
 jobs:
   repo:
+    needs: repo-shards
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - &all-passed
+        name: Every job this one stands for passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
+
+  repo-shards:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -35,11 +54,12 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ${{ env.BSTACK_CACHE_DIR }}/tools
-          key: repo-tools-${{ runner.os }}-${{ hashFiles('starters/typescript/template/tools.toml', 'starters/android/template/tools.toml', 'skills/checkpoints/kotlin_tools.py') }}
+          key: repo-tools-${{ runner.os }}-${{ hashFiles('starters/typescript/template/tools.toml', 'starters/android/template/tools.toml', 'skills/checkpoints/kotlin_tools.py') }}-${{ strategy.job-index }}of${{ strategy.job-total }}
       - name: Rule and case format, catalog, links
         run: python3 scripts/check_repo.py
       - name: Starter helper scripts
-        run: python3 scripts/test_starter_scripts.py
+        timeout-minutes: 15
+        run: python3 scripts/test_starter_scripts.py --shard ${{ strategy.job-index }}/${{ strategy.job-total }}
 
   rust:
     # Linux, as the starter's own workflow runs (tools.toml pins cargo-deny for linux-x64 too).
@@ -56,11 +76,14 @@ jobs:
           echo "BSTACK_CACHE_DIR=$RUNNER_TEMP/bstack-cache" >> "$GITHUB_ENV"
       - name: The release binary and its smoke run (before the gates, --locked), as the starter's workflow runs them
         working-directory: starters/rust/template
+        timeout-minutes: 10
         run: python3 scripts/package.py
       - name: The starter's own gates (check.py), as the starter's workflow runs them
         working-directory: starters/rust/template
+        timeout-minutes: 10
         run: python3 scripts/check.py
       - name: Every Rust rule case through the Rust starter's gates
+        timeout-minutes: 5
         run: python3 scripts/test_rules.py --platform rust
       - name: One run passed every gate on exactly these files (scripts/handback.py)
         working-directory: starters/rust/template
@@ -74,22 +97,32 @@ jobs:
           retention-days: 1
 
   android:
+    needs: [android-gates, android-rules]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *all-passed
+
+  android-gates:
     # Linux, not macOS: GitHub's Linux runners give the emulator KVM, and its macOS runners can't run it. The starter
     # pins an x86_64 system image and Linux tools for this (tools.toml, linux-x64).
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
-      - name: KVM for the emulator
+      - &android-kvm
+        name: KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
-      - name: Cache folder for tools and build output (on the disk with the most room)
+      - &android-cache-folder
+        name: Cache folder for tools and build output (on the disk with the most room)
         # Private repositories get smaller runners than public ones, with too little room on /mnt for the emulator. The
         # runner's preinstalled Android SDK, .NET and Haskell go first (the pinned tools come from tools.toml), then the
         # cache folder goes on whichever of / and /mnt has more space.
@@ -103,18 +136,22 @@ jobs:
           fi
           sudo mkdir -p "$dir" && sudo chown "$USER" "$dir"
           echo "BSTACK_CACHE_DIR=$dir" >> "$GITHUB_ENV"
-      - name: Swap, so Gradle, R8 and the emulator fit a private repository's 8 GB runner
+      - &android-swap
+        name: Swap, so Gradle, R8 and the emulator fit a private repository's 8 GB runner
         run: |
           sudo fallocate -l 8G /swapfile-bstack && sudo chmod 600 /swapfile-bstack
           sudo mkswap /swapfile-bstack && sudo swapon /swapfile-bstack
           free -h
-      - name: Gradle's downloads from earlier runs (keyed by the pinned checksums)
+      - &android-gradle-cache
+        name: Gradle's downloads from earlier runs (keyed by the pinned checksums)
         uses: actions/cache@v6.1.0
         with:
           path: ${{ env.BSTACK_CACHE_DIR }}/tools/gradle-home/caches/modules-2
           key: android-gradle-${{ hashFiles('starters/android/template/gradle/verification-metadata.xml') }}
-      - name: Download every library, retried (Maven Central answers 429 to busy shared runners)
+      - &android-download
+        name: Download every library, retried (Maven Central answers 429 to busy shared runners)
         working-directory: starters/android/template
+        timeout-minutes: 30
         run: |
           for attempt in 1 2 3 4 5; do
             python3 scripts/check.py --only compiler --only detekt --only lint --only konsist --only deps && exit 0
@@ -123,12 +160,12 @@ jobs:
           exit 1
       - name: The starter's own gates (check.py), journeys (debug and release builds) and the shipped app's launch on the emulator
         working-directory: starters/android/template
+        timeout-minutes: 12
         run: python3 scripts/check.py
       - name: The release app bundle and APK (test-signed) and the release build's launch, as the starter's workflow runs them
         working-directory: starters/android/template
+        timeout-minutes: 10
         run: python3 scripts/package.py
-      - name: Every Android rule case through the starter's gates
-        run: python3 scripts/test_rules.py --platform android
       - name: One run passed every gate on exactly these files (scripts/handback.py)
         working-directory: starters/android/template
         run: python3 scripts/handback.py require
@@ -142,7 +179,36 @@ jobs:
             starters/android/template/.build/emulator.log
           if-no-files-found: ignore
 
+  android-rules:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+      - *android-kvm
+      - *android-cache-folder
+      - *android-swap
+      - *android-gradle-cache
+      - *android-download
+      - name: This shard's share of the Android rule cases through the starter's gates
+        timeout-minutes: 30
+        run: python3 scripts/test_rules.py --platform android --shard ${{ strategy.job-index }}/${{ strategy.job-total }}
+
   typescript:
+    needs: [typescript-gates, typescript-rules]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *all-passed
+
+  typescript-gates:
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -156,12 +222,8 @@ jobs:
           echo "BSTACK_CACHE_DIR=$RUNNER_TEMP/bstack-cache" >> "$GITHUB_ENV"
       - name: The starter's own CI (check.py with a frozen lockfile)
         working-directory: starters/typescript/template
+        timeout-minutes: 5
         run: python3 scripts/check.py
-      - name: Every TypeScript rule case through the starter's gates
-        # Cases add packages, so pnpm must update the lockfile in their copies; with CI=true it refuses to.
-        env:
-          CI: "false"
-        run: python3 scripts/test_rules.py --platform typescript
       - name: Throwaway Windows signing certificate (the Windows jobs trust it, to check the signatures)
         run: |
           cd "$RUNNER_TEMP"
@@ -179,11 +241,13 @@ jobs:
           echo "BSTACK_UPDATE_URL=http://127.0.0.1:8765/" >> "$GITHUB_ENV"
       - name: Version 0.1.1 for Windows and Linux (x64), the update the 0.1.0 apps must find
         working-directory: starters/typescript/template
+        timeout-minutes: 8
         run: |
           python3 scripts/package.py win-x64 linux-x64 --version 0.1.1 --no-journeys
           mkdir -p "$RUNNER_TEMP/release/update" && cp -R .build/package/out/update/. "$RUNNER_TEMP/release/update/"
       - name: Version 0.1.0 installers for every target; journeys on the Apple silicon app, smoke on its .dmg and on the Intel app (Rosetta)
         working-directory: starters/typescript/template
+        timeout-minutes: 20
         run: |
           python3 scripts/package.py --all
           cp .build/package/out/*.exe .build/package/out/*.AppImage "$RUNNER_TEMP/release/"
@@ -203,6 +267,29 @@ jobs:
           path: starters/typescript/template/.build/evidence/
           if-no-files-found: ignore
           retention-days: 1
+
+  typescript-rules:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Cache folder for tools and build output
+        run: |
+          mkdir -p "$RUNNER_TEMP/bstack-cache"
+          echo "BSTACK_CACHE_DIR=$RUNNER_TEMP/bstack-cache" >> "$GITHUB_ENV"
+      - name: This shard's share of the TypeScript rule cases through the starter's gates
+        # Cases add packages, so pnpm must update the lockfile in their copies; with CI=true it refuses to.
+        env:
+          CI: "false"
+        timeout-minutes: 15
+        run: python3 scripts/test_rules.py --platform typescript --shard ${{ strategy.job-index }}/${{ strategy.job-total }}
 
   typescript-signing:
     # A throwaway Developer ID-style certificate, trusted only on this runner, proves the signing path end to end:
@@ -235,6 +322,7 @@ jobs:
         working-directory: starters/typescript/template
         env:
           BSTACK_UPDATE_URL: http://127.0.0.1:8765/
+        timeout-minutes: 8
         run: |
           python3 scripts/package.py mac-arm64 --version 0.1.1 --no-journeys
           mkdir -p "$RUNNER_TEMP/update" && cp -R .build/package/out/update/. "$RUNNER_TEMP/update/"
@@ -242,11 +330,13 @@ jobs:
         working-directory: starters/typescript/template
         env:
           BSTACK_UPDATE_URL: http://127.0.0.1:8765/
+        timeout-minutes: 8
         run: |
           python3 scripts/package.py mac-arm64
           codesign -dv --verbose=2 .build/package/out/mac-arm64/starter.app 2>&1 | grep -E 'Authority|Runtime|flags'
       - name: Install the signed 0.1.0 .dmg; it finds, downloads and verifies the 0.1.1 update
         working-directory: starters/typescript/template
+        timeout-minutes: 5
         run: |
           npm install --prefix "$RUNNER_TEMP/smoke" --no-save --ignore-scripts playwright-core@1.64.1
           python3 scripts/install_and_smoke.py .build/package/out/starter-0.1.0-mac-arm64.dmg "$RUNNER_TEMP/smoke" "$RUNNER_TEMP/update-evidence" --update "$RUNNER_TEMP/update" 0.1.1 8765
@@ -266,6 +356,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bstack-cache"
           echo "BSTACK_CACHE_DIR=$RUNNER_TEMP/bstack-cache" >> "$GITHUB_ENV"
       - name: A derived Rust project's gates and the rule cases against it
+        timeout-minutes: 5
         run: python3 scripts/derived_project.py rust
 
   derived-typescript:
@@ -282,10 +373,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bstack-cache"
           echo "BSTACK_CACHE_DIR=$RUNNER_TEMP/bstack-cache" >> "$GITHUB_ENV"
       - name: A derived TypeScript project's gates and the rule cases against it
+        timeout-minutes: 18
         run: python3 scripts/derived_project.py typescript
 
   derived-android:
-    # As derived-rust, for the Android starter, in parallel with the android job (each about 50 minutes). Runs only when
+    # As derived-rust, for the Android starter, in parallel with the android jobs (about 50 minutes). Runs only when
     # the Android starter, its rule cases or the scripts that make and test the derived project change. Not required.
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -301,7 +393,7 @@ jobs:
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "android=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if git diff --name-only "$BASE" HEAD | grep -E '^(starters/android/|rules/[^/]+/android/|scripts/(derived_project|test_rules|platforms)\.py|scripts/derived/android/|skills/new-project/SKILL\.md|starters/ios/template/scripts/(paths|simulator|verify)\.py|\.github/workflows/ci\.yml)'; then
+          if git diff --name-only "$BASE" HEAD | grep -E '^(starters/android/|rules/[^/]+/android/|scripts/(derived_project|test_rules|parallel_tests|platforms)\.py|scripts/derived/android/|skills/new-project/SKILL\.md|starters/ios/template/scripts/(paths|simulator|verify)\.py|\.github/workflows/ci\.yml)'; then
             echo "android=true" >> "$GITHUB_OUTPUT"
           else
             echo "android=false" >> "$GITHUB_OUTPUT"
@@ -352,12 +444,13 @@ jobs:
           exit 1
       - name: A derived Android project's gates and the rule cases against it
         if: steps.changes.outputs.android == 'true'
+        timeout-minutes: 100
         run: python3 scripts/derived_project.py android
 
   typescript-installers:
     # Each installer installed the way a user would, on its own system; Windows signatures checked by Windows; the x64
     # apps also find, download and verify the 0.1.1 update.
-    needs: typescript
+    needs: typescript-gates
     strategy:
       fail-fast: false
       matrix:
