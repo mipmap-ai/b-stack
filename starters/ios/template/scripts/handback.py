@@ -84,7 +84,8 @@ def record_check(root: Path, gates: list[str], failed: list[str], before: str | 
     tree = snapshot(root)
     if tree is None or tree != before:
         if tree is not None:
-            print('handback.py: files changed while check.py ran; this run counts for no commit', file=sys.stderr)
+            print('handback.py: files changed while check.py ran; this run counts for no commit. Run it again without editing '
+                  'files meanwhile', file=sys.stderr)
         return
     try:
         head = subprocess.run(['git', 'rev-parse', '--verify', '-q', 'HEAD'], cwd=root, capture_output=True, text=True)
@@ -111,14 +112,15 @@ def require(root: Path) -> None:
     """Exit with the reason unless this checkout's files are checked."""
     status, run = verdict(root, files_tree(root))
     if status == 'unchecked':
-        sys.exit('handback.py require: no check.py run finished on exactly these files. Run python3 scripts/check.py; if '
-                 'it did run, something changed the files during or after it (git status shows new ones).')
+        sys.exit('handback.py require: no check.py run finished on exactly these files. Run python3 scripts/check.py. '
+                 'If it did run, it or a later step changed or created files: find them with git status, then commit them, '
+                 'ignore them or stop writing them.')
     if status == 'partial':
         skipped = [g for g in GATES if g not in run['gates']]
         sys.exit('handback.py require: no single run passed every gate on these files. The last one '
                  + ' and '.join([*(['skipped ' + ', '.join(skipped)] if skipped else []),
                                  *(['failed ' + ', '.join(run['failed'])] if run['failed'] else [])])
-                 + '. Run python3 scripts/check.py without --only.')
+                 + '. Fix any failure, then run python3 scripts/check.py without --only.')
     print('handback.py require: every gate passed on these files in one run')
 
 

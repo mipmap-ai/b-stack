@@ -70,8 +70,9 @@ def main() -> None:
                                  f'never replaced; compare it with starters/{args.platform}/template/{WORKFLOW} by hand'))
     changed = [path for path, found in states.items() if found == 'changed']
     if changed:
-        sys.exit(f'Nothing written: these files move together, and the project edited {", ".join(changed)}. Merge those by '
-                 f'hand from starters/{args.platform}/template/, then run again.')
+        sys.exit(f'Nothing written: these files move together, and the project edited {", ".join(changed)}. Either '
+                 f'replace those with the copies in starters/{args.platform}/template/ and run again, or, to keep the edits, merge '
+                 'every file above that isn\'t up to date by hand: this script can\'t update a project that keeps them.')
     updates = [path for path, found in states.items() if found != 'current']
     after = {p.name: p.read_text() for p in (project / 'scripts').glob('*.py')}
     broken = broken_imports({**after, **{Path(path).name: (template / path).read_text() for path in updates}})

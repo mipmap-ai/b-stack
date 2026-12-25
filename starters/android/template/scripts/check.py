@@ -19,10 +19,11 @@ Gates:
   release   every journey passes against app-verify's release build (R8, as the shipped app is built), and the
             shipped app's release build starts (verify.py release)
 
-The gates run one after another: all but arch use Gradle and its one build folder. Each gate's output is printed whole
-when it fails, followed by its result and time; a summary in gate order comes last. A gate that crashes or gives no
-result fails.
-Every run is recorded against the git tree of the files it saw (scripts/handback.py, observe mode: it never blocks).
+The gates run one after another: all but arch use Gradle and its one build folder. compiler, detekt, konsist and tests
+first share one Gradle run; if it fails, each runs on its own. Each gate's output is printed whole when it fails,
+followed by its result and time; a summary in gate order comes last. A gate that crashes or gives no result fails.
+Every run is recorded against the git tree of the files it saw (scripts/handback.py). Recording never
+blocks, but CI fails unless one run passed every gate on exactly its files.
 
 Usage: python3 scripts/check.py [--only GATE ...]
 """

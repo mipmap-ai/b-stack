@@ -11946,8 +11946,9 @@ class GateRunnerTests(unittest.TestCase):
         (project / 'new.rs').write_text('')
         stale = script('scripts/handback.py', 'require')
         self.assertEqual((stale.returncode, stale.stderr), (1, (
-            'handback.py require: no check.py run finished on exactly these files. Run python3 scripts/check.py; if it did '
-            'run, something changed the files during or after it (git status shows new ones).\n')))
+            'handback.py require: no check.py run finished on exactly these files. Run python3 scripts/check.py. If it did '
+            'run, it or a later step changed or created files: find them with git status, then commit them, ignore them or '
+            'stop writing them.\n')))
 
     def test_a_stalled_download_and_a_stalled_install_end_at_the_limit(self) -> None:
         asked = []

@@ -16,7 +16,8 @@ Gates:
 compiler, clippy, tests, verify and release share one build folder, so they run one after another; deny, arch and
 settings run beside them. Each gate's output is printed whole when it fails, followed by its result and time; a summary
 in gate order comes last. A gate that crashes or gives no result fails.
-Every run is recorded against the git tree of the files it saw (scripts/handback.py, observe mode: it never blocks).
+Every run is recorded against the git tree of the files it saw (scripts/handback.py). Recording never
+blocks, but CI fails unless one run passed every gate on exactly its files.
 
 Usage: python3 scripts/check.py [--only GATE ...]
 """

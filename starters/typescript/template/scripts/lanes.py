@@ -51,7 +51,7 @@ def run_gates(selected: list[str], stages: list[list[list[str]]], gate: Callable
     for name in selected:
         if name not in results:
             results[name] = False
-            print(f'FAIL {name}  (it never ran: check.py has no lane for it)', flush=True)
+            print(f'FAIL {name}  (it never ran: no lane has it; add it to STAGES in scripts/check.py)', flush=True)
     if len(selected) > 1:
         print('Summary: ' + ', '.join(f'{n} {"PASS" if results[n] else "FAIL"}' for n in selected), flush=True)
     return [n for n in selected if not results[n]]

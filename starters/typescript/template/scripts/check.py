@@ -12,12 +12,13 @@ Gates:
   tests     every unit and property test (vp test, the `unit` project); a skipped or todo test fails
   verify    the feature map is complete, and every journey passes against the built app (scripts/verify.py)
 
-Before the gates, the locked packages are installed (pnpm install --frozen-lockfile) if anything changed. Then arch
-runs, then compiler, lint, deps, settings and tests at the same time (three at once), then verify alone. Each gate's
-output is printed whole when it fails, followed by its result and time; a summary in gate order comes last. A gate that
-crashes or gives no result fails.
+Before the gates, pnpm install runs if anything changed. It updates pnpm-lock.yaml when a package.json changed (commit
+it); in CI it fails instead. Then arch runs, then compiler, lint, deps, settings and tests at the same time (three at
+once), then verify alone. Each gate's output is printed whole when it fails, followed by its result and time; a summary
+in gate order comes last. A gate that crashes or gives no result fails.
 
-Every run is recorded against the git tree of the files it saw (scripts/handback.py, observe mode: it never blocks).
+Every run is recorded against the git tree of the files it saw (scripts/handback.py). Recording never
+blocks, but CI fails unless one run passed every gate on exactly its files.
 
 Usage: python3 scripts/check.py [--only GATE ...]
 """
