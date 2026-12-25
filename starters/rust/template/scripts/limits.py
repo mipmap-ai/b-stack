@@ -38,11 +38,11 @@ def download(url: str, to: Path, *, timeout: float = 60, tries: int = 3, pause: 
 
 
 def _signal(proc: subprocess.Popen, signum: int) -> None:
-    if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signum)
-        except (ProcessLookupError, PermissionError):
-            pass
+    """Signal the command's whole group, even when the command itself is gone: a child it left keeps its output open."""
+    try:
+        os.killpg(proc.pid, signum)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def run(cmd: list[str], *, limit: float | None = None, hint: str = '', input: str | None = None,
@@ -57,11 +57,14 @@ def run(cmd: list[str], *, limit: float | None = None, hint: str = '', input: st
         _RUNNING.add(proc)
     try:
         out, err = proc.communicate(input, timeout=limit)
-    except subprocess.TimeoutExpired:
-        sys.exit(f'{" ".join([Path(cmd[0]).name, *cmd[1:3]])} didn\'t finish in {limit / 60:g} minutes, so it was stopped. {hint}'.strip())
-    finally:
+    except BaseException as error:
         _signal(proc, signal.SIGKILL)
         proc.wait()
+        if not isinstance(error, subprocess.TimeoutExpired):
+            raise
+        name = ' '.join([Path(cmd[0]).name, *cmd[1:3]])
+        sys.exit(f'{name} didn\'t finish in {limit / 60:g} minutes, so it was stopped. {hint}'.strip())
+    finally:
         with _LOCK:
             _RUNNING.discard(proc)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
@@ -90,4 +93,5 @@ def stop(grace: float = 15) -> None:
         try:
             proc.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            _signal(proc, signal.SIGKILL)
+            pass
+        _signal(proc, signal.SIGKILL)

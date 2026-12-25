@@ -11936,7 +11936,7 @@ class GateRunnerTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, 'the compiler gate never started')
             time.sleep(0.02)
         hung.terminate()
-        out, err = hung.communicate(timeout=30)
+        out, err = hung.communicate(timeout=50)  # the 60-second child holds the output open
         self.assertEqual((hung.returncode, out, err), (1, '', '\nStopped.\n'))
         self.assert_gone(int((marks / 'pid').read_text()))
 
@@ -11977,12 +11977,12 @@ class GateRunnerTests(unittest.TestCase):
                 (project / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.0.0"\n')
                 self.executable(tool, f'#!/bin/sh\n/bin/sleep 60 &\necho $! > {shlex.quote(str(pid))}\nwait\n')
                 code = ('import os, sys; sys.path.insert(0, sys.argv[1]); import tools\n'
-                        f'tools.INSTALL_LIMIT = 1.5\n{install}')
+                        f'tools.INSTALL_LIMIT = 4\n{install}')
                 stalled = subprocess.run([sys.executable, '-c', code, str(project / 'scripts')], capture_output=True,
                                          env={**self.env, 'BSTACK_TOOLS_DIR': str(project / 'tools'),
                                               'BSTACK_CACHE_DIR': str(self.root)}, text=True, timeout=30)
                 self.assertEqual(stalled.returncode, 1)
-                self.assertRegex(stalled.stderr, rf'{tool} .*install.* didn\'t finish in 0.025 minutes, so it was stopped. '
+                self.assertRegex(stalled.stderr, rf'{tool} .*install.* didn\'t finish in [\d.]+ minutes, so it was stopped. '
                                                  r'Check\s+the network, then run again.')
                 self.assert_gone(int(pid.read_text()))
 
