@@ -1,7 +1,8 @@
 # b-stack's own checks. iOS cases need Xcode 27.2 and an iOS 27.2 simulator, which hosted runners don't have; run
-# `python3 scripts/test_rules.py --platform ios` on a Mac that does before merging changes that touch iOS. Android runs
-# on Linux, where the emulator gets KVM. The slow suites run in shards: the matrix gives how many, --shard gives each its
-# share, and one job per suite (repo, android, typescript) passes only if every job under it did.
+# `python3 scripts/test_rules.py --platform ios` on a Mac that does before merging changes that touch iOS or the scripts
+# all rule cases use. Android runs on Linux, where the emulator gets KVM. The slow suites run in shards: the matrix gives
+# how many, --shard gives each its share, and one job per suite (repo, android, typescript) passes only if every job
+# under it did.
 name: ci
 
 on:

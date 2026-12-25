@@ -6,7 +6,8 @@ A test file ends with `parallel_tests.main()` instead of `unittest.main()`:
   python3 <file> --shard 0/2          one of 2 shares of the selected tests; together the shares are all of them
 
 A free process takes the next test, so uneven tests don't leave one waiting. A class with setUpClass stays in one
-process. After the run, the ids that ran are compared with the ids discovered: one that never ran, or ran twice, fails
+process. $BSTACK_TEST_WORKER is a process's number: no two running at once share it, so tests that build in a shared
+cache folder use a folder of that name in it. After the run, the ids that ran are compared with the ids discovered: one that never ran, or ran twice, fails
 the run, whatever the tests said. `shares` also splits test_rules.py's cases.
 """
 from collections import Counter
@@ -108,13 +109,14 @@ class Run:
         self.failed: list[str] = []
         self.skipped = 0
 
-    def start(self) -> subprocess.Popen | None:
+    def start(self, number: int) -> subprocess.Popen | None:
         with self.lock:
             if self.stopped:
                 return None
             # Its own process group: stop() ends what its tests started too, and Ctrl-C reaches it once, from stop().
             process = subprocess.Popen([sys.executable, sys.modules['__main__'].__file__, '--worker'], text=True,
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, process_group=0)
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, process_group=0,
+                                       env={**os.environ, 'BSTACK_TEST_WORKER': str(number)})
             self.processes.add(process)
             return process
 
@@ -130,14 +132,14 @@ class Run:
             elif not reply['problems']:
                 print('.' * len(ids), end='', flush=True)
 
-    def work(self, units: queue.SimpleQueue) -> None:
+    def work(self, units: queue.SimpleQueue, number: int) -> None:
         process = None
         while not self.stopped:
             try:
                 ids = units.get_nowait()
             except queue.Empty:
                 break
-            process = process or self.start()
+            process = process or self.start(number)
             if process is None:
                 return
             try:
@@ -160,7 +162,7 @@ class Run:
         waiting = queue.SimpleQueue()
         for ids in units:
             waiting.put(ids)
-        threads = [threading.Thread(target=self.work, args=(waiting,)) for _ in range(min(jobs, len(units)))]
+        threads = [threading.Thread(target=self.work, args=(waiting, n)) for n in range(min(jobs, len(units)))]
         for thread in threads:
             thread.start()
         for thread in threads:

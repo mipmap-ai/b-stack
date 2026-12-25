@@ -1,8 +1,9 @@
-"""Runs only the checks the changed files can affect: what to run while working. CI runs the full suites.
+"""Runs only the checks the changed files can affect: what to run while working. CI runs the full suites, except the iOS
+rule cases, which need a Mac with Xcode 27.2.
 
 Changed means committed since the merge base with --base, staged, unstaged or untracked. ROWS says which checks read which
 paths; a file gets the checks of every row it matches, and a file no row matches means everything runs. check_repo.py
-always runs. A project made from a starter (derived_project.py) isn't checked here.
+always runs. derived_project.py isn't run here: the platforms that need it are named at the end.
 
 Usage: python3 scripts/affected.py [--base origin/main] [--list]
 """
@@ -94,7 +95,7 @@ def choose(paths: list[str]) -> dict[str, list[str]]:
     for path in paths:
         checks = checks_for(path)
         for check in (ALL_CLASSES, *ALL_RULES) if checks is None else sorted(checks):
-            chosen.setdefault(check, []).append(path if checks is not None else f'{path} (no row in ROWS covers it)')
+            chosen.setdefault(check, []).append(path if checks is not None else f'{path} (no row in ROWS covers it, so everything runs; add one in scripts/affected.py)')
     # A whole suite covers its parts.
     return {check: why for check, why in chosen.items() if check == ALL_CLASSES
             or (check.rpartition(':')[0] not in chosen if check.startswith('rules:') else ALL_CLASSES not in chosen)}
@@ -111,6 +112,14 @@ def commands(chosen: dict[str, list[str]]) -> list[list[str]]:
         if rules or f'rules:{platform}' in chosen:
             found.append(['scripts/test_rules.py', '--platform', platform, *(a for r in rules for a in ('--rule', r))])
     return found
+
+
+def derived(paths: list[str]) -> list[str]:
+    """The platforms whose derived project (derived_project.py) the changed files can affect."""
+    everywhere = {'scripts/derived_project.py', 'skills/new-project/SKILL.md'} & set(paths)
+    return [name for name in PLATFORMS if everywhere or any(
+        path.startswith(f'scripts/derived/{name}/') or any(c.startswith(f'rules:{name}') for c in checks_for(path) or ())
+        for path in paths)]
 
 
 def git(*args: str) -> str:
@@ -140,7 +149,9 @@ def main() -> None:
         print(f'  {check}: {", ".join(why[:3])}' + (f' and {len(why) - 3} more' if len(why) > 3 else ''))
     runs = commands(chosen)
     print('Runs:' if not args.list else 'Would run:', *(f'python3 {" ".join(c)}' for c in runs), sep='\n  ', flush=True)
+    also = ''.join(f'\nAlso needed before handing back: python3 scripts/derived_project.py {name}' for name in derived(paths))
     if args.list:
+        print(also.strip())
         return
     failed = []
     for command in runs:
@@ -148,7 +159,8 @@ def main() -> None:
         if subprocess.run([sys.executable, *command], cwd=ROOT).returncode != 0:
             failed.append(' '.join(command))
     print('\n' + ('\n'.join(f'FAIL {c}' for c in failed) if failed else 'PASS') +
-          '\nOnly the checks listed above ran, not the full suites: those run in CI on the pull request.')
+          '\nOnly the checks listed above ran. CI runs the full suites on the pull request, except the iOS rule cases, which '
+          'only run on a Mac with Xcode 27.2.' + also)
     sys.exit(1 if failed else 0)
 
 

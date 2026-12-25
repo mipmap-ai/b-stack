@@ -4529,7 +4529,7 @@ class CheckpointsTests(unittest.TestCase):
         if root is None:
             out = self.root / 'swift-build'
         else:
-            out = root / 'checkpoints-swift-tests'
+            out = root / 'checkpoints-swift-tests' / os.environ['BSTACK_TEST_WORKER']
         out.mkdir(parents=True, exist_ok=True)
         return out
 
@@ -4544,7 +4544,7 @@ class CheckpointsTests(unittest.TestCase):
         if root is None:
             out = self.root / 'kotlin-build'
         else:
-            out = root / 'checkpoints-kotlin-tests'
+            out = root / 'checkpoints-kotlin-tests' / os.environ['BSTACK_TEST_WORKER']
         out.mkdir(parents=True, exist_ok=True)
         return out
 
@@ -12060,6 +12060,8 @@ class SuiteToolsTests(unittest.TestCase):
         def note(text):
             with open(os.environ['NOTES'], 'a') as notes:
                 notes.write(text.removeprefix('__main__.') + '\\n')
+            with open(os.environ['NOTES'] + '.workers', 'a') as workers:
+                workers.write(f"{{os.getpid()}} {{os.environ['BSTACK_TEST_WORKER']}}\\n")
 
         if __name__ == '__main__':
             parallel_tests.main()
@@ -12079,6 +12081,8 @@ class SuiteToolsTests(unittest.TestCase):
             everything = ['Split.test_c', 'Split.test_d', 'Split.test_dies', 'Whole.test_a', 'Whole.test_b', 'setUpClass']
             code, output, ran = run('--jobs', '3')
             self.assertEqual((code, sorted(ran)), (0, everything), output)
+            workers = {tuple(line.split()) for line in Path(f'{notes}.workers').read_text().splitlines()}
+            self.assertEqual(len({number for _, number in workers}), len({pid for pid, _ in workers}), workers)
             shards = [run('--jobs', '2', '--shard', f'{i}/2') for i in range(2)]
             self.assertEqual([code for code, _, _ in shards], [0, 0], shards)
             self.assertTrue(all(ran for _, _, ran in shards), shards)
@@ -12100,6 +12104,7 @@ class SuiteToolsTests(unittest.TestCase):
         everything = [['scripts/check_repo.py'], ['scripts/test_starter_scripts.py'],
                       *(['scripts/test_rules.py', '--platform', name] for name in affected.PLATFORMS)]
         self.assertEqual(affected.commands(affected.choose(['README.md', 'new-folder/file'])), everything)
+        self.assertEqual(affected.derived(['starters/rust/template/Cargo.toml', 'scripts/derived/ios/x']), ['ios', 'rust'])
         self.assertEqual(affected.commands(affected.choose(['rules/no-io-in-logic/rust/fail-x/case.toml', 'README.md'])),
                          [['scripts/check_repo.py'], ['scripts/test_rules.py', '--platform', 'rust', '--rule', 'no-io-in-logic']])
 
@@ -12109,7 +12114,7 @@ class SuiteToolsTests(unittest.TestCase):
                                   capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             untouched, *found = proc.stdout.splitlines()
-            self.assertIn('untouched project', untouched)  # every shard proves the project passes before its cases count
+            self.assertEqual(untouched, 'RUN      (untouched project passes every gate)')  # every shard proves the project passes before its cases count
             return found
 
         for name, total in (('android', 3), ('typescript', 2)):
