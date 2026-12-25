@@ -72,6 +72,8 @@ jobs:
             .build/package/out/update/
           if-no-files-found: error
           retention-days: 1
+      - name: One run passed every gate on exactly these files (scripts/handback.py)
+        run: python3 scripts/handback.py require
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:

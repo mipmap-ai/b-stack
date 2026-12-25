@@ -62,6 +62,9 @@ jobs:
         run: python3 scripts/check.py
       - name: Every Rust rule case through the Rust starter's gates
         run: python3 scripts/test_rules.py --platform rust
+      - name: One run passed every gate on exactly these files (scripts/handback.py)
+        working-directory: starters/rust/template
+        run: python3 scripts/handback.py require
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
@@ -126,6 +129,9 @@ jobs:
         run: python3 scripts/package.py
       - name: Every Android rule case through the starter's gates
         run: python3 scripts/test_rules.py --platform android
+      - name: One run passed every gate on exactly these files (scripts/handback.py)
+        working-directory: starters/android/template
+        run: python3 scripts/handback.py require
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
@@ -187,6 +193,9 @@ jobs:
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
           retention-days: 1
+      - name: One run passed every gate on exactly these files (scripts/handback.py)
+        working-directory: starters/typescript/template
+        run: python3 scripts/handback.py require
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
