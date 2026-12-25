@@ -3,9 +3,11 @@
 Covers the iOS starter's check record, simulator lock, hand use and per-checkout bundle ids; the Rust and TypeScript
 starters' tool setup; the new-feature and new-client commands, feature maps, AGENTS templates, workflows, worktree
 layout and history; and the skills' tools: test-integrity's scan, fingerprint, checkpoints and its input generator,
-answer-key's keytool and sweep.py.
+answer-key's keytool and sweep.py; and the scripts that run b-stack's suites.
 
-Usage: python3 scripts/test_starter_scripts.py
+Usage: python3 scripts/test_starter_scripts.py [Class | Class.test_x ...] [--jobs N] [--shard I/N]
+Tests run in several processes at once (scripts/parallel_tests.py), so none may use a fixed port, a fixed name in a
+shared folder, or what another test left behind. While working, scripts/affected.py picks the classes a change can affect.
 """
 from pathlib import Path
 import hashlib
@@ -38,6 +40,8 @@ import handback  # noqa: E402
 import paths  # noqa: E402
 import simulator  # noqa: E402
 import tools  # noqa: E402
+sys.path.insert(0, str(ROOT / 'scripts'))
+import parallel_tests  # noqa: E402
 TEST_INTEGRITY = ROOT / 'skills/test-integrity/scan.py'
 FINGERPRINT = ROOT / 'skills/fingerprint/fingerprint.py'
 CHECKPOINTS = ROOT / 'skills/checkpoints'
@@ -12030,5 +12034,92 @@ class GateRunnerTests(unittest.TestCase):
         self.assertEqual(files(untouched), current)
 
 
+class SuiteToolsTests(unittest.TestCase):
+    """What runs these suites: parallel_tests.py, test_rules.py's shards and affected.py. A test that silently stops
+    running looks like a pass."""
+
+    FIXTURE = '''
+        import os, sys, unittest
+        sys.path.insert(0, {scripts!r})
+        import parallel_tests
+
+        class Whole(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls): note('setUpClass')
+            def test_a(self): note(self.id())
+            def test_b(self): note(self.id())
+
+        class Split(unittest.TestCase):
+            def test_c(self): note(self.id())
+            def test_d(self): note(self.id())
+            def test_dies(self):
+                if os.environ.get('DIE'):
+                    os._exit(0)
+                note(self.id())
+
+        def note(text):
+            with open(os.environ['NOTES'], 'a') as notes:
+                notes.write(text.removeprefix('__main__.') + '\\n')
+
+        if __name__ == '__main__':
+            parallel_tests.main()
+    '''
+
+    def test_shards_and_processes_run_every_test_once_and_a_dropped_test_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            script, notes = Path(folder, 'fixture.py'), Path(folder, 'notes')
+            script.write_text(textwrap.dedent(self.FIXTURE).format(scripts=str(ROOT / 'scripts')))
+
+            def run(*args: str, **env: str) -> tuple[int, str, list[str]]:
+                notes.write_text('')
+                proc = subprocess.run([sys.executable, str(script), *args], env={**os.environ, 'NOTES': str(notes), **env},
+                                      capture_output=True, text=True)
+                return proc.returncode, proc.stdout + proc.stderr, notes.read_text().split()
+
+            everything = ['Split.test_c', 'Split.test_d', 'Split.test_dies', 'Whole.test_a', 'Whole.test_b', 'setUpClass']
+            code, output, ran = run('--jobs', '3')
+            self.assertEqual((code, sorted(ran)), (0, everything), output)
+            shards = [run('--jobs', '2', '--shard', f'{i}/2') for i in range(2)]
+            self.assertEqual([code for code, _, _ in shards], [0, 0], shards)
+            self.assertTrue(all(ran for _, _, ran in shards), shards)
+            self.assertEqual(sorted(t for _, _, ran in shards for t in ran), everything)
+            self.assertEqual(run('Split.test_c')[2], ['Split.test_c'])
+            # A process that ends early, even with exit code 0, takes its test with it; the others still run.
+            code, output, ran = run('--jobs', '1', DIE='1')
+            self.assertEqual(code, 1, output)
+            self.assertRegex(output, r'Never ran:\n  __main__\.Split\.test_dies\n')
+            self.assertEqual(sorted(ran), [t for t in everything if t != 'Split.test_dies'])
+
+    def test_affected_names_real_checks_and_an_unknown_path_runs_everything(self) -> None:
+        import affected
+        named = {check for _, checks in affected.ROWS for check in checks}
+        classes = {type(t).__name__ for t in parallel_tests.flat(unittest.TestLoader().loadTestsFromModule(
+            sys.modules[__name__]))}
+        self.assertEqual(named - {affected.ALL_CLASSES, *affected.ALL_RULES}, classes)  # every class, and nothing else
+        self.assertEqual([path for path, _ in affected.ROWS if not (ROOT / path).exists()], [])
+        everything = [['scripts/check_repo.py'], ['scripts/test_starter_scripts.py'],
+                      *(['scripts/test_rules.py', '--platform', name] for name in affected.PLATFORMS)]
+        self.assertEqual(affected.commands(affected.choose(['README.md', 'new-folder/file'])), everything)
+        self.assertEqual(affected.commands(affected.choose(['rules/no-io-in-logic/rust/fail-x/case.toml', 'README.md'])),
+                         [['scripts/check_repo.py'], ['scripts/test_rules.py', '--platform', 'rust', '--rule', 'no-io-in-logic']])
+
+    def test_rule_case_shards_are_a_partition_of_the_cases(self) -> None:
+        def cases(*args: str) -> list[str]:
+            proc = subprocess.run([sys.executable, str(ROOT / 'scripts/test_rules.py'), '--list', *args],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            untouched, *found = proc.stdout.splitlines()
+            self.assertIn('untouched project', untouched)  # every shard proves the project passes before its cases count
+            return found
+
+        for name, total in (('android', 3), ('typescript', 2)):
+            with self.subTest(name):
+                shards = [cases('--platform', name, '--shard', f'{i}/{total}') for i in range(total)]
+                self.assertTrue(all(shards))
+                self.assertEqual(sorted(c for shard in shards for c in shard), sorted(cases('--platform', name)))
+
+
 if __name__ == '__main__':
-    unittest.main()
+    parallel_tests.main(alone=('SimulatorLockTests', 'HandUseTests', 'TypeScriptToolsTests',
+                               'TestCheckpointGenerator.test_s8_shrink_persistent_worker_drains_large_stderr'),
+                        split=('TestCheckpointGenerator',))  # its setUpClass only sets paths

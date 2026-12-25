@@ -30,7 +30,8 @@ everything (TCA, Harmonize) in its folder, later runs are incremental. Older ver
 folder, rule-tests/<project name>; once no checkout runs an older version, it can be deleted.
 
 Default project: the platform's starter. Pass --project <new-app> to prove a new app's setup enforces the rules (its
-platform is found from its files). --list prints the cases a run would take, without running them.
+platform is found from its files). --list prints the cases a run would take, without running them. --shard I/N takes one
+of N shares of the cases (CI runs them on N machines); while working, scripts/affected.py picks the cases a change can affect.
 Work and tool downloads go to the cache folder if one is configured (see starters/ios/template/scripts/paths.py),
 otherwise to .build/rule-tests/ and .tools/ (gitignored).
 """
@@ -56,6 +57,7 @@ sys.path.insert(0, str(ROOT / 'starters/ios/template/scripts'))
 from paths import cache_root, machine_setting  # noqa: E402
 from simulator import HELD, in_use, simulator, state  # noqa: E402
 sys.path.insert(0, str(ROOT / 'scripts'))
+from parallel_tests import shard, shares  # noqa: E402
 from platforms import PLATFORMS, platform_of  # noqa: E402
 import verify  # noqa: E402  (the iOS starter's fixture parser, pointed at the project below)
 SKIP = {'.build', '.tools', 'Derived'}
@@ -96,6 +98,8 @@ parser.add_argument('--jobs', type=int, help='cases to run at once (default $BST
 parser.add_argument('--simulator', action='append', metavar='UDID',
                     help='a simulator cases may use (repeatable; one worker each). Default: $BSTACK_SIMULATOR_ID, '
                          'else the first available iPhone')
+parser.add_argument('--shard', type=shard, metavar='I/N', help='only share I (from 0) of N of the cases, split by cost; every '
+                    'share runs the untouched project')
 args = parser.parse_args()
 
 if not args.platform and not args.project:
@@ -381,6 +385,10 @@ elif canary_case is not None:
     tasks.append(Task(len(tasks), '(a warm build sees a change that keeps size and mtime)', canary_case.case_dir,
                       canary_case.case, cost=COST['canary'], canary=True, result=canary_case.result))
 
+if args.shard:
+    mine = {t.index for t in shares(tasks[1:], args.shard[1], lambda t: t.cost)[args.shard[0]]}
+    tasks = [t for t in tasks if t.index == 0 or t.index in mine]
+
 if args.list:
     for task in tasks:
         print(f'{task.result[0] if task.result else "RUN":8} {task.label}' + (f'  ({task.result[1]})' if task.result else ''))
@@ -544,7 +552,8 @@ for task in tasks[1:]:
         counts[task.result[0]] += 1
 canary_failed = any(t.canary and t.result[0] == 'FAIL' for t in tasks)
 names = {'PASS': 'pass', 'SKIP': 'skip', 'FAIL': 'fail', 'OUT': 'left out (use the example)'}
-print('\n' + ', '.join(f'{n} {names[s]}' for s, n in counts.items() if s != 'OUT' or n) + f'  (project: {project})')
+print('\n' + ', '.join(f'{n} {names[s]}' for s, n in counts.items() if s != 'OUT' or n)
+      + (f'  (shard {args.shard[0]}/{args.shard[1]})' if args.shard else '') + f'  (project: {project})')
 if canary_failed:
     print('The canary failed: a warm build can miss a change, so no PASS above can be trusted.')
 print(f'{len(workers)} workers, {len(used)} simulators, {time.monotonic() - started:.0f}s', flush=True)
