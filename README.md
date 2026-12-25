@@ -31,14 +31,15 @@ or a Rust one ("Start a new Rust project called *X* …"), or a TypeScript deskt
 | [starters/ios/](starters/ios/) | The iOS template a new project is created from |
 | [starters/rust/](starters/rust/) | The Rust template |
 | [starters/typescript/](starters/typescript/) | The TypeScript (Electron) template |
-| [scripts/](scripts/) | `test_rules.py`, `check_repo.py`, `verify_artifacts.py` |
+| [scripts/](scripts/) | `affected.py`, `test_rules.py`, `check_repo.py`, `verify_artifacts.py` |
 | [DECISIONS.md](DECISIONS.md) | Why things are the way they are (for humans) |
 | [research/](research/lauren-tan-video/) | The source talk: transcript and slide analysis |
 
 ## Checks
 
 ```sh
-python3 scripts/test_rules.py   # every rule case through its starter's gates (iOS ~15 min, Rust ~1 min, TypeScript ~2 min; first run downloads tools)
+python3 scripts/affected.py     # only what your changed files can affect; the full suites run in CI (not iOS's rule cases)
+python3 scripts/test_rules.py   # every rule case through its starter's gates (iOS 20 to 30 min, Rust ~1 min, TypeScript ~2 min; first run downloads tools)
 python3 scripts/check_repo.py   # rule/case/skill format, catalog, links
 ```
 
