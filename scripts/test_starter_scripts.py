@@ -17,6 +17,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -930,7 +931,8 @@ class AndroidWorkflowTests(unittest.TestCase):
         for command in ('sudo udevadm trigger --name-match=kvm', 'echo "BSTACK_CACHE_DIR=$dir" >> "$GITHUB_ENV"',
                         'sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup',
                         'python3 scripts/check.py --only compiler --only detekt --only lint --only konsist --only deps && exit 0',
-                        'run: python3 scripts/check.py\n', 'python3 scripts/package.py\n', 'runs-on: ubuntu-24.04'):
+                        'run: python3 scripts/check.py\n', 'python3 scripts/package.py\n',
+                        'run: python3 scripts/handback.py require\n', 'runs-on: ubuntu-24.04'):
             self.assertIn(command, starter)
             self.assertIn(command, job)
 
@@ -11845,6 +11847,182 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(proc3.returncode, 2, proc3.stdout + proc3.stderr)
         self.assertIn('import error: ModuleNotFoundError', proc3.stderr)
         self.assertNotIn('land it in a separate PR', proc3.stderr)
+
+
+class GateRunnerTests(unittest.TestCase):
+    """check.py's lanes and handback.py's `require` in the Rust starter's scripts, with fake tools and gates; the limits
+    on downloads and installs; and scripts/sync_gates.py."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.bin = self.root / 'bin'
+        self.env = {**ENV, 'PATH': f'{self.bin}{os.pathsep}{os.environ["PATH"]}', 'PYTHONDONTWRITEBYTECODE': '1'}
+
+    def executable(self, name: str, text: str) -> Path:
+        self.bin.mkdir(exist_ok=True)
+        path = self.bin / name
+        path.write_text(text)
+        path.chmod(0o755)
+        return path
+
+    def git(self, *args: str, cwd: Path) -> None:
+        subprocess.run(['git', *args], cwd=cwd, env=ENV, check=True, capture_output=True)
+
+    def assert_gone(self, pid: int) -> None:
+        deadline = time.monotonic() + 5
+        while subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip(' \nZ+s'):
+            self.assertLess(time.monotonic(), deadline, f'process {pid} is still running')
+            time.sleep(0.05)
+
+    def test_journey_gates_run_together_and_none_is_skipped_silently(self) -> None:
+        project, marks = self.root / 'project', self.root / 'marks'
+        shutil.copytree(RUST_TEMPLATE / 'scripts', project / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+        marks.mkdir()
+        (project / 'scripts/tools.py').write_text(
+            'import os\n'
+            'def rust_env(): return dict(os.environ)\n'
+            'def tool_path(name):\n'
+            '    if os.environ.get("MODE") == "bad": raise RuntimeError("no such tool")\n'
+            '    return "true"\n')
+        # arch and settings each wait for the other to start: run one after the other, neither would pass or finish.
+        meet = ('import os, sys, time\nfrom pathlib import Path\n'
+                'me, marks = Path(__file__).stem, Path(os.environ["MARKS"])\n'
+                '(marks / me).touch()\ndeadline = time.monotonic() + 10\n'
+                'while len(list(marks.iterdir())) < 2:\n'
+                '    if time.monotonic() > deadline: sys.exit(me + " ran alone")\n'
+                '    time.sleep(0.01)\n'
+                'for n in range(200): print(me, n, flush=True)\n'
+                'sys.exit(os.environ.get("MODE") == "bad")\n')
+        for name in ('arch', 'settings'):
+            (project / f'scripts/{name}.py').write_text(meet)
+        (project / 'scripts/verify.py').write_text('')
+        self.executable('cargo', '#!/bin/sh\n[ "$MODE" = hang ] || exit 0\n/bin/sleep 60 &\necho $! > "$MARKS/pid.new"\n'
+                                 'mv "$MARKS/pid.new" "$MARKS/pid"\nwait\n')
+        self.git('init', '-q', '-b', 'main', cwd=project)
+        self.git('add', '-A', cwd=project)
+        self.git('commit', '-qm', 'start', cwd=project)
+        env = {**self.env, 'MARKS': str(marks)}
+
+        def script(*args: str, mode: str = '') -> subprocess.CompletedProcess:
+            for mark in marks.iterdir():
+                mark.unlink()
+            return subprocess.run([sys.executable, *args], cwd=project, env={**env, 'MODE': mode}, timeout=60,
+                                  capture_output=True, text=True)
+
+        bad = script('scripts/check.py', mode='bad')
+        self.assertEqual(bad.returncode, 1, bad.stderr)
+        for name in ('arch', 'settings'):  # printed whole, then its result
+            self.assertRegex(bad.stdout, '\n'.join(f'{name} {n}' for n in range(200)) + rf'\nFAIL {name}  \(')
+        self.assertRegex(bad.stdout, r'deny crashed before it had a result:\n(?s:.)*no such tool\n+FAIL deny')
+        self.assertIn('Summary: compiler PASS, clippy PASS, deny FAIL, arch FAIL, settings FAIL, tests PASS, verify PASS, '
+                      'release PASS\n', bad.stdout)
+        failed = script('scripts/handback.py', 'require')
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn('failed deny, arch, settings', failed.stderr)
+
+        self.assertEqual(script('scripts/check.py', '--only', 'compiler', '--only', 'deny').returncode, 0)
+        partial = script('scripts/handback.py', 'require')
+        self.assertEqual(partial.returncode, 1)
+        self.assertIn('skipped clippy, arch, settings, tests, verify, release', partial.stderr)
+
+        for mark in marks.iterdir():
+            mark.unlink()
+        hung = subprocess.Popen([sys.executable, 'scripts/check.py', '--only', 'compiler', '--only', 'clippy'], cwd=project,
+                                env={**env, 'MODE': 'hang'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(hung.kill)
+        deadline = time.monotonic() + 10
+        while not (marks / 'pid').exists():
+            self.assertLess(time.monotonic(), deadline, 'the compiler gate never started')
+            time.sleep(0.02)
+        hung.terminate()
+        out, err = hung.communicate(timeout=30)
+        self.assertEqual((hung.returncode, out, err), (1, '', '\nStopped.\n'))
+        self.assert_gone(int((marks / 'pid').read_text()))
+
+        full = script('scripts/check.py')
+        self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
+        self.assertEqual(script('scripts/handback.py', 'require').returncode, 0)
+        (project / 'new.rs').write_text('')
+        self.assertIn('no check.py run finished on exactly these files', script('scripts/handback.py', 'require').stderr)
+
+    def test_a_stalled_download_and_a_stalled_install_end_at_the_limit(self) -> None:
+        asked = []
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            def answer() -> None:  # sends half the file, then nothing
+                while True:
+                    try:
+                        asked.append(server.accept()[0])
+                    except OSError:
+                        return
+                    asked[-1].sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc')
+            threading.Thread(target=answer, daemon=True).start()
+            code = ('import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from limits import download\n'
+                    'download(sys.argv[2], Path(sys.argv[3]), timeout=0.3, tries=2, pause=0)')
+            stalled = subprocess.run([sys.executable, '-c', code, str(RUST_TEMPLATE / 'scripts'),
+                                      f'http://127.0.0.1:{server.getsockname()[1]}/tool', str(self.root / 'tool')],
+                                     env={**self.env, 'no_proxy': '*'}, capture_output=True, text=True, timeout=30)
+        for connection in asked:
+            connection.close()
+        self.assertEqual(stalled.returncode, 1)
+        self.assertIn('failed 2 times (timed out). Check the network', stalled.stderr)
+        self.assertEqual(len(asked), 2)
+        self.assertFalse((self.root / 'tool').exists())
+
+        for template, tool, install in ((RUST_TEMPLATE, 'rustup', 'tools.rust_env()'),
+                                        (TS_TEMPLATE, 'pnpm', 'tools.install(dict(os.environ))')):
+            with self.subTest(tool=tool):
+                project, pid = self.root / tool, self.root / f'{tool}.pid'
+                shutil.copytree(template / 'scripts', project / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+                (project / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.0.0"\n')
+                self.executable(tool, f'#!/bin/sh\n/bin/sleep 60 &\necho $! > {shlex.quote(str(pid))}\nwait\n')
+                code = ('import os, sys; sys.path.insert(0, sys.argv[1]); import tools\n'
+                        f'tools.INSTALL_LIMIT = 1.5\n{install}')
+                stalled = subprocess.run([sys.executable, '-c', code, str(project / 'scripts')], capture_output=True,
+                                         env={**self.env, 'BSTACK_TOOLS_DIR': str(project / 'tools'),
+                                              'BSTACK_CACHE_DIR': str(self.root)}, text=True, timeout=30)
+                self.assertEqual(stalled.returncode, 1)
+                self.assertRegex(stalled.stderr, rf'{tool} .*install.* didn\'t finish in 0.025 minutes, so it was stopped. '
+                                                 r'Check\s+the network, then run again.')
+                self.assert_gone(int(pid.read_text()))
+
+    def test_sync_gates_updates_an_untouched_runner_and_leaves_an_edited_one(self) -> None:
+        repo, scripts = self.root / 'b-stack', Path('starters/rust/template/scripts')
+        (repo / 'scripts').mkdir(parents=True)
+        shutil.copy2(ROOT / 'scripts/sync_gates.py', repo / 'scripts')
+        shutil.copytree(ROOT / scripts, repo / scripts, ignore=shutil.ignore_patterns('__pycache__'))
+        current = {p.name: p.read_text() for p in (repo / scripts).iterdir()}
+        for name in ('limits.py', 'lanes.py'):  # as before these existed
+            (repo / scripts / name).unlink()
+        (repo / scripts / 'check.py').write_text('# the first version\n')
+        self.git('init', '-q', '-b', 'main', cwd=repo)
+        self.git('add', '-A', cwd=repo)
+        self.git('commit', '-qm', 'first', cwd=repo)
+        untouched, edited = self.root / 'untouched', self.root / 'edited'
+        for project in (untouched, edited):
+            shutil.copytree(repo / scripts, project / 'scripts')
+        (edited / 'scripts/tools.py').write_text(current['tools.py'] + '# ours\n')
+        for name, text in current.items():
+            (repo / scripts / name).write_text(text)
+        self.git('add', '-A', cwd=repo)
+        self.git('commit', '-qm', 'second', cwd=repo)
+
+        def sync(project: Path, *args: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, 'scripts/sync_gates.py', 'rust', str(project), *args], cwd=repo,
+                                  env=self.env, capture_output=True, text=True, timeout=60)
+
+        def files(project: Path) -> dict[str, str]:
+            return {p.name: p.read_text() for p in (project / 'scripts').iterdir()}
+
+        before = files(untouched), files(edited)
+        dry = sync(untouched)
+        self.assertEqual((dry.returncode, dry.stdout.splitlines()[-1]), (0, '3 to write. Run again with --write.'))
+        refused = sync(edited, '--write')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('scripts/tools.py: edited by the project: left alone', refused.stdout)
+        self.assertEqual((files(untouched), files(edited)), before)
+        self.assertEqual(sync(untouched, '--write').returncode, 0)
+        self.assertEqual(files(untouched), current)
 
 
 if __name__ == '__main__':
