@@ -41,7 +41,7 @@ jobs:
       matrix:
         shard: [0, 1]
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
