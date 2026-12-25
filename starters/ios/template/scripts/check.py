@@ -209,11 +209,13 @@ def check(selected: list[str]) -> list[str]:
             jobs.append(pool.submit(tuist_gate, start))
         if any(g in XCODE for g in selected):
             jobs.append(pool.submit(xcode_lane, start))
+        crashed = False
         try:
             for job in jobs:
                 try:
                     job.result()
                 except (Exception, SystemExit):  # the gates it leaves without a result fail below
+                    crashed = True
                     with PRINT:
                         print(traceback.format_exc())
         except KeyboardInterrupt:
@@ -227,7 +229,11 @@ def check(selected: list[str]) -> list[str]:
     if len(selected) > 1:
         print('Summary: ' + ', '.join(f'{name} {"PASS" if results[name] else "FAIL"}' for name in GATES if name in selected),
               flush=True)
-    return [name for name in GATES if name in selected and not results[name]]
+    failed = [name for name in GATES if name in selected and not results[name]]
+    if crashed and not failed:
+        sys.exit('check.py crashed after every gate had its result (the error is above), so this run doesn\'t count. '
+                 'Run it again; if it crashes again, stop and report.')
+    return failed
 
 
 if __name__ == '__main__':

@@ -932,7 +932,7 @@ class AndroidWorkflowTests(unittest.TestCase):
                         'sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup',
                         'python3 scripts/check.py --only compiler --only detekt --only lint --only konsist --only deps && exit 0',
                         'run: python3 scripts/check.py\n', 'python3 scripts/package.py\n',
-                        'run: python3 scripts/handback.py require\n', 'runs-on: ubuntu-24.04'):
+                        '\n        run: python3 scripts/handback.py require\n', 'runs-on: ubuntu-24.04'):
             self.assertIn(command, starter)
             self.assertIn(command, job)
 
@@ -11944,7 +11944,10 @@ class GateRunnerTests(unittest.TestCase):
         self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
         self.assertEqual(script('scripts/handback.py', 'require').returncode, 0)
         (project / 'new.rs').write_text('')
-        self.assertIn('no check.py run finished on exactly these files', script('scripts/handback.py', 'require').stderr)
+        stale = script('scripts/handback.py', 'require')
+        self.assertEqual((stale.returncode, stale.stderr), (1, (
+            'handback.py require: no check.py run finished on exactly these files. Run python3 scripts/check.py; if it did '
+            'run, something changed the files during or after it (git status shows new ones).\n')))
 
     def test_a_stalled_download_and_a_stalled_install_end_at_the_limit(self) -> None:
         asked = []
@@ -11969,8 +11972,9 @@ class GateRunnerTests(unittest.TestCase):
         self.assertEqual(len(asked), 2)
         self.assertFalse((self.root / 'tool').exists())
 
-        for template, tool, install in ((RUST_TEMPLATE, 'rustup', 'tools.rust_env()'),
-                                        (TS_TEMPLATE, 'pnpm', 'tools.install(dict(os.environ))')):
+        for template, tool, command, install in (
+                (RUST_TEMPLATE, 'rustup', 'rustup toolchain install', 'tools.rust_env()'),
+                (TS_TEMPLATE, 'pnpm', 'pnpm install --prefer-offline', 'tools.install(dict(os.environ))')):
             with self.subTest(tool=tool):
                 project, pid = self.root / tool, self.root / f'{tool}.pid'
                 shutil.copytree(template / 'scripts', project / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
@@ -11982,8 +11986,8 @@ class GateRunnerTests(unittest.TestCase):
                                          env={**self.env, 'BSTACK_TOOLS_DIR': str(project / 'tools'),
                                               'BSTACK_CACHE_DIR': str(self.root)}, text=True, timeout=30)
                 self.assertEqual(stalled.returncode, 1)
-                self.assertRegex(stalled.stderr, rf'{tool} .*install.* didn\'t finish in [\d.]+ minutes, so it was stopped. '
-                                                 r'Check\s+the network, then run again.')
+                self.assertIn(f'{command} didn\'t finish in {4 / 60:g} minutes, so it was stopped. Check the network, then '
+                              'run again.\n', stalled.stderr)
                 self.assert_gone(int(pid.read_text()))
 
     def test_sync_gates_updates_an_untouched_runner_and_leaves_an_edited_one(self) -> None:
