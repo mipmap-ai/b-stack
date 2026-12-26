@@ -34,7 +34,7 @@ Add `rules/<rule-id>/` following `rules/README.md`:
 - at least one **fail** case: code that must be rejected, with the gate that rejects it and the expected `diagnostic`
 - a **pass** case: the correct alternative, which must pass every gate
 
-Add the enforcement itself to each platform's starter the rule claims: `starters/ios/template/` (Harmonize rule, SwiftLint config, compiler setting) `starters/rust/template/` (workspace lints, `clippy.toml`, `deny.toml`, `arch/`) or `starters/typescript/template/` (`arch/tsconfig/`, `vite.config.ts`, `arch/lint/`, `scripts/arch.py`). Cases go in `rules/<rule-id>/<platform>/`.
+Add the enforcement itself to each platform's starter the rule claims: `starters/ios/template/` (Harmonize rule, SwiftLint config, compiler setting), `starters/rust/template/` (workspace lints, `clippy.toml`, `deny.toml`, `arch/`), `starters/typescript/template/` (`arch/tsconfig/`, `vite.config.ts`, `arch/lint/`, `scripts/arch.py`) or `starters/android/template/` (`build-logic/`, `arch/shape.json`, `arch/detekt.yml`, `arch/detekt-rules/`, `arch/konsist/`, `scripts/arch.py`, `scripts/deps.py`). Cases go in `rules/<rule-id>/<platform>/`.
 
 ## 6. Prove it fires
 
@@ -54,10 +54,10 @@ If several rules accumulate around one area, tell the user: the architecture the
 
 ## Called from another skill
 
-`full-send` calls this after its PR merges, for each rule candidate: a kind of mistake that review found twice in one run, a `test-integrity` REVERT with a named cause, or a correction from the user. Nobody is watching, so route each candidate first, then act:
+`full-send` calls this after its PR merges, and `full-stop` before its handoff, for each rule candidate: a kind of mistake that review found three or more times, in this run or across runs, a `test-integrity` REVERT with a named cause, or a correction from the user. Nobody is watching, so route each candidate first, then act:
 
 - **Stop and list it** in the report, with the reason, when it is a one-off preference (step 1), when no supported correct path exists (step 4 would need the user), or when step 6 can't run on this machine (a platform's toolchain, simulator, emulator or the cache drive is missing). Open no PR for it.
 - **b-stack already has the rule** (step 2) and the project doesn't enforce it: open one PR in the project that applies it. No b-stack PR.
 - **Otherwise:** write the rule in b-stack, the repo this skill file lives in, from a fresh worktree on `origin/main` and its own branch. Steps 3 to 7 apply as written, and step 6 must pass before you open the PR with `file-pr`. If the project could enforce the new rule now, open that as a separate project PR too.
 
-**Merge none of these PRs.** A rule changes every future project, so the owner approves it. Never add any of this to the PR that just merged.
+**Merge none of these PRs.** A rule changes every future project, so the owner approves it. Never add any of this to the PR the run was for.
